@@ -1,0 +1,238 @@
+import asyncio
+import aiohttp
+
+from network import make_session, fetch_html_from_url
+from indymedia_archive import (
+    CATEGORY_CONFIG,
+    ARCHIVE_URL_TEMPLATE,
+)
+
+
+START_PAGE = 1
+WORKER_COUNT = 5
+
+
+def is_archive_page_empty(html: str) -> bool:
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(
+        html,
+        "lxml"
+    )
+
+    content = soup.find(
+        "div",
+        class_="content"
+    )
+
+    if not content:
+        return True
+
+    titles = content.select(
+        "h3.titulo a"
+    )
+
+    blurbs = content.find_all(
+        "div",
+        class_="blurb"
+    )
+
+    tables = content.find_all(
+        "table"
+    )
+
+    return not (
+        titles
+        or blurbs
+        or tables
+    )
+
+
+async def discover_category(
+    session: aiohttp.ClientSession,
+    category_id: int,
+    category_name: str,
+):
+
+    page = START_PAGE
+
+    while True:
+
+        url = ARCHIVE_URL_TEMPLATE.format(
+            category_id=category_id,
+            page=page,
+        )
+
+        try:
+
+            html = await fetch_html_from_url(
+                session,
+                url,
+            )
+
+        except Exception as error:
+
+            print(
+                f"{category_name} page {page} failed: {error}"
+            )
+
+            return page - 1
+
+
+        if is_archive_page_empty(html):
+
+            return page - 1
+
+
+        print(
+            f"{category_name}: checked page {page}"
+        )
+
+        page += 1
+
+
+
+async def category_worker(
+    worker_id: int,
+    queue: asyncio.Queue,
+    session: aiohttp.ClientSession,
+    results: dict,
+):
+
+    while True:
+
+        category_id, category_name = await queue.get()
+
+        try:
+
+            print(
+                f"Worker {worker_id} started {category_name}"
+            )
+
+
+            pages = await discover_category(
+                session,
+                category_id,
+                category_name,
+            )
+
+
+            results[category_id] = {
+                "name": category_name,
+                "pages": pages,
+            }
+
+
+            print(
+                f"Worker {worker_id} finished "
+                f"{category_name}: {pages} pages"
+            )
+
+
+        except Exception as error:
+
+            print(
+                f"Worker {worker_id} failed "
+                f"{category_name}: {error}"
+            )
+
+
+        finally:
+
+            queue.task_done()
+
+
+
+async def main():
+
+    session = make_session()
+
+    queue = asyncio.Queue()
+
+    results = {}
+
+
+    # Create discovery jobs
+
+    for category_id, config in CATEGORY_CONFIG.items():
+
+        await queue.put(
+            (
+                category_id,
+                config["name"],
+            )
+        )
+
+
+    # Start workers
+
+    worker_tasks = [
+
+        asyncio.create_task(
+            category_worker(
+                worker_id,
+                queue,
+                session,
+                results,
+            )
+        )
+
+        for worker_id in range(WORKER_COUNT)
+
+    ]
+
+
+    # Wait until all categories are discovered
+
+    await queue.join()
+
+
+    # Stop workers
+
+    for task in worker_tasks:
+        task.cancel()
+
+
+    await asyncio.gather(
+        *worker_tasks,
+        return_exceptions=True,
+    )
+
+
+    await session.close()
+
+
+    # Print generated config
+
+    print(
+        "\nCATEGORY_CONFIG = {"
+    )
+
+
+    for category_id, data in sorted(results.items()):
+
+        print(
+            f"    {category_id}: {{"
+        )
+
+        print(
+            f"        'name': '{data['name']}',"
+        )
+
+        print(
+            f"        'pages': {data['pages']},"
+        )
+
+        print(
+            "    },"
+        )
+
+
+    print("}")
+
+
+
+if __name__ == "__main__":
+
+    asyncio.run(main())

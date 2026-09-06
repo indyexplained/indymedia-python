@@ -1,0 +1,25 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Data directories and massive archives
+data/
+*.zip
+
+# Virtual environments
+venv/
+env/
+ENV/
+.env
+
+# IDE and Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Log files and miscellany
+failed_urls.txt
+*.html
+*.log

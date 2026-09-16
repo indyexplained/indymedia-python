@@ -1,210 +1,142 @@
+from pathlib import Path
+
 import openpyxl
-
-from collections import Counter
-
+from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
-from openpyxl.styles import PatternFill
-from openpyxl.formatting.rule import CellIsRule
-
-from filters import WORD_WHITELIST
 
 
-HIGHLIGHT_FILL = PatternFill(
-    fill_type="solid",
-    start_color="FCFC7E",
-    end_color="FCFC7E",
+DEFAULT_OUTPUT_COLUMNS = (
+    "filename",
+    "article_name",
+    "date",
+    "word",
+    "count",
+    "content_type",
+    "user",
 )
 
+COLUMN_LABELS = {
+    "filename": "Filename",
+    "article_name": "Name of Article",
+    "date": "Date",
+    "count": "Count",
+    "content_type": "Content Type",
+    "user": "User",
+}
 
 
-def create_workbook(categories):
 
+SHEET_CONFIG = {
+    "X": {"name": "X uses", "word_label": "X word"},
+    "AT": {"name": "@ uses", "word_label": "@ word"},
+}
+
+
+def validate_output_columns(output_columns):
+    unknown_columns = set(output_columns) - set(DEFAULT_OUTPUT_COLUMNS)
+    if unknown_columns:
+        unknown = ", ".join(sorted(unknown_columns))
+        raise ValueError(f"Unknown output columns: {unknown}")
+    if not output_columns:
+        raise ValueError("At least one output column must be enabled")
+
+
+def headers_for_sheet(output_columns, word_label):
+    return [
+        word_label if column == "word" else COLUMN_LABELS[column]
+        for column in output_columns
+    ]
+
+
+def create_category_workbook(
+    output_columns=DEFAULT_OUTPUT_COLUMNS,
+):
+    validate_output_columns(output_columns)
     workbook = openpyxl.Workbook()
+    workbook.remove(workbook.active)  # type: ignore[arg-type]
 
-    workbook.remove(
-        workbook.active # type: ignore 
-    ) # remove default sheet
-
-
-    article_sheets = {}
-    word_sheets = {}
-    word_counters = {}
-
-
-    for category in categories:
-
-        sheet = workbook.create_sheet(
-            f"Articles {category}"
-        )
-
-        sheet.freeze_panes = "B2"
-
-
-        words = sorted(
-            WORD_WHITELIST.get(
-                category,
-                []
-            )
-        )
-
-
+    for config in SHEET_CONFIG.values():
+        sheet = workbook.create_sheet(config["name"])
+        sheet.freeze_panes = "A2"
         sheet.append(
-            [
-                "File",
-                "Title",
-                "Categories",
-                "Date",
-                *words,
-                "Total",
-            ]
-        )
-
-
-        if words:
-
-            sheet.conditional_formatting.add(
-                f"E2:{get_column_letter(len(words)+4)}100000",
-                CellIsRule(
-                    operator="greaterThan",
-                    formula=["0"],
-                    fill=HIGHLIGHT_FILL,
-                )
+            headers_for_sheet(
+                output_columns,
+                config["word_label"],
             )
-
-
-        article_sheets[category] = sheet
-
-
-
-        word_sheet = workbook.create_sheet(
-            f"{category} Words"
         )
-
-        word_sheet.freeze_panes = "B2"
-
-
-        word_sheet.append(
-            [
-                "Word",
-                "Count",
-            ]
+        sheet.auto_filter.ref = (
+            f"A1:{get_column_letter(len(output_columns))}1"
         )
+    return workbook
 
 
-        word_sheets[category] = word_sheet
-
-        word_counters[category] = Counter()
-
-
-
-    return (
-        workbook,
-        article_sheets,
-        word_sheets,
-        word_counters,
-    )
+def usage_row_values(article, part, word, count):
+    return {
+        "filename": article["file"].name,
+        "article_name": article["title"],
+        "date": part["date"],
+        "word": word,
+        "count": count,
+        "content_type": part["content_type"],
+        "user": part["user"],
+    }
 
 
-
-def add_article_row(
-    sheet,
-    category,
+def add_article_usage_rows(
+    workbook,
     article,
+    output_columns=DEFAULT_OUTPUT_COLUMNS,
 ):
+    validate_output_columns(output_columns)
 
-    matches = article["matches"][category]["matches"]
-
-
-    counts = Counter(
-        matches
-    )
-
-
-    words = sorted(
-        WORD_WHITELIST.get(
-            category,
-            []
-        )
-    )
-
-
-    row = sheet.max_row + 1
-
-
-    total_formula = (
-        f"=SUM(E{row}:"
-        f"{get_column_letter(len(words)+4)}{row})"
-    )
-
-
-    sheet.append(
-        [
-            article["file"].name,
-
-            article["title"],
-
-            article["archive_category"],
-
-            article["date"],
-
-            *[
-                counts.get(
-                    word.lower(),
-                    0
-                )
-                for word in words
-            ],
-
-            total_formula,
-        ]
-    )
-
-
-
-def update_word_counts(
-    counters,
-    article,
-):
-
-    for category, data in article["matches"].items():
-
-        counters[category].update(
-            data["matches"]
-        )
-
-
-
-def write_word_frequency(
-    word_sheets,
-    counters,
-):
-
-    for category, counter in counters.items():
-
-        sheet = word_sheets[category]
-
-
-        for word, count in counter.most_common():
-
-            sheet.append(
-                [
+    for pattern_category, config in SHEET_CONFIG.items():
+        sheet = workbook[config["name"]]
+        for part in article["parts"]:
+            counts = part["matches"][pattern_category]["count"]
+            for word, count in sorted(counts.items()):
+                values = usage_row_values(
+                    article,
+                    part,
                     word,
                     count,
-                ]
-            )
+                )
+                sheet.append(
+                    [values[column] for column in output_columns]
+                )
 
 
-
-def export_excel(
+def format_category_workbook(
     workbook,
-    path,
+    output_columns=DEFAULT_OUTPUT_COLUMNS,
 ):
+    widths = {
+        "filename": 24,
+        "article_name": 55,
+        "date": 13,
+        "word": 24,
+        "count": 10,
+        "content_type": 16,
+        "user": 28,
+    }
+ 
+    for sheet in workbook.worksheets:
+        sheet.auto_filter.ref = (
+            f"A1:{get_column_letter(len(output_columns))}"
+            f"{max(sheet.max_row, 1)}"
+        )
+        for index, column in enumerate(output_columns, start=1):
+            letter = get_column_letter(index)
+            if column == "date":
+                for cell in sheet[letter][1:]:
+                    cell.number_format = "yyyy-mm-dd"
+            sheet.column_dimensions[letter].width = widths[column]
 
-    path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
 
-    workbook.save(
-        path
-    )
+def export_category_workbook(
+    workbook,
+    path: Path,
+    output_columns=DEFAULT_OUTPUT_COLUMNS,
+):
+    format_category_workbook(workbook, output_columns)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook.save(path)

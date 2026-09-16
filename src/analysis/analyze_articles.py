@@ -1,377 +1,185 @@
-from pathlib import Path
 import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from concurrent.futures import (
-    ProcessPoolExecutor,
-    as_completed,
-)
-
-
-from path_config import (
-    HTML_DIR,
-    EXCEL_DIR,
-)
-
-
-from article_parser import (
-    parse_article,
-    PATTERNS,
-)
-
-
+from article_parser import parse_article
 from excel_export import (
-    create_workbook,
-    add_article_row,
-    update_word_counts,
-    write_word_frequency,
-    export_excel,
+    DEFAULT_OUTPUT_COLUMNS,
+    add_article_usage_rows,
+    create_category_workbook,
+    export_category_workbook,
 )
+from path_config import EXCEL_DIR, HTML_DIR
 
+ 
+# None analyzes every directory under data/html. To select categories, use a
+# collection such as {"Alto_Valle", "Genero"}.
+CATEGORIES_TO_ANALYZE = None
 
-
-
-# Configuration
-
-
-OUTPUT_FILE = (
-    EXCEL_DIR /
-    "gender_neutral_analysis_fixed.xlsx"
-)
-
+# Remove or reorder entries to control the columns written to both sheets.
+# Available values: filename, article_name, date, word, count, content_type,
+# and user.
+OUTPUT_COLUMNS = DEFAULT_OUTPUT_COLUMNS
 
 DEDUPLICATE_ARTICLES = True
 
 
+def available_categories():
+    if not HTML_DIR.exists():
+        return []
+    return sorted(
+        directory.name
+        for directory in HTML_DIR.iterdir()
+        if directory.is_dir()
+    )
 
 
-# Workers
+def selected_categories():
+    available = available_categories()
+    if CATEGORIES_TO_ANALYZE is None:
+        return available
 
+    requested = list(dict.fromkeys(CATEGORIES_TO_ANALYZE))
+    missing = sorted(set(requested) - set(available))
+    if missing:
+        raise ValueError(
+            "Unknown HTML categories: " + ", ".join(missing)
+        )
+    return sorted(requested)
 
 
 def parse_worker(job):
-
     category_name, file_path = job
-
-
-    article = parse_article(
-        file_path
-    )
-
-
-    # Keep original archive location
-    article["archive_category"] = (
-        category_name
-    )
-
-
+    article = parse_article(file_path)
+    article["archive_categories"] = {category_name}
     return article
 
 
-
-
-# Job collection
-
-
-
-def collect_jobs():
-
+def collect_jobs(categories):
     jobs = []
-
-
-    for category_dir in sorted(
-        HTML_DIR.iterdir()
-    ):
-
-        if not category_dir.is_dir():
-            continue
-
-
-        print(
-            f"Queueing {category_dir.name}..."
-        )
-
-
-        for html_file in category_dir.glob(
-            "*.html"
-        ):
-
-            jobs.append(
-                (
-                    category_dir.name,
-                    html_file,
-                )
-            )
-
-
+    for category_name in categories:
+        category_dir = HTML_DIR / category_name
+        print(f"Queueing {category_name}...")
+        for html_file in category_dir.glob("*.html"):
+            jobs.append((category_name, html_file))
     return jobs
 
 
-
-
-# Deduplication
-
-
-
-def merge_archive_category(
-    old,
-    new,
-):
-
-    categories = set(
-        old.split("; ")
-    )
-
-
-    categories.add(
-        new
-    )
-
-
-    return "; ".join(
-        sorted(categories)
-    )
-
-
-
-def deduplicate_articles(
-    articles,
-):
-
+def deduplicate_articles(articles):
     merged = {}
-
-
     for article in articles:
-
-        # filename is unique article ID
         key = article["file"].name
-
-
         if key not in merged:
-
             merged[key] = article
-
-
         else:
-
-            merged[key]["archive_category"] = (
-                merge_archive_category(
-                    merged[key]["archive_category"],
-                    article["archive_category"],
-                )
+            merged[key]["archive_categories"].update(
+                article["archive_categories"]
             )
+    return list(merged.values())
 
 
-    return list(
-        merged.values()
-    )
+def build_category_workbooks(
+    categories,
+    articles,
+    output_columns=OUTPUT_COLUMNS,
+):
+    workbooks = {
+        category: create_category_workbook(output_columns)
+        for category in categories
+    }
+    for article in articles:
+        for category in article["archive_categories"]:
+            if category in workbooks:
+                add_article_usage_rows(
+                    workbooks[category],
+                    article,
+                    output_columns,
+                )
+
+    return workbooks
 
 
-
-
-# Main
-
+def export_category_workbooks(
+    workbooks,
+    output_columns=OUTPUT_COLUMNS,
+):
+    output_paths = []
+    for category, workbook in workbooks.items():
+        output_path = EXCEL_DIR / f"{category}.xlsx"
+        export_category_workbook(
+            workbook,
+            output_path,
+            output_columns,
+        )
+        output_paths.append(output_path)
+    return output_paths
 
 
 def main():
-
-    jobs = collect_jobs()
-
-
-    if not jobs:
-
-        print(
-            "No HTML files found"
-        )
-
+    categories = selected_categories()
+    if not categories:
+        print("No categories selected")
         return
 
-
-
-    categories = list(
-        PATTERNS.keys()
-    )
-
-
-    (
-        workbook,
-        article_sheets,
-        word_sheets,
-        word_counters,
-    ) = create_workbook(
-        categories
-    )
-
-
+    jobs = collect_jobs(categories)
+    if not jobs:
+        print("No HTML files found")
+        return
 
     workers = os.cpu_count() or 4
-
-
-
     print(
         f"\nProcessing {len(jobs)} files "
         f"using {workers} workers\n"
     )
 
-
-
     parsed_articles = []
-
     processed = 0
     failed = 0
 
-
-
-    with ProcessPoolExecutor(
-        max_workers=workers
-    ) as executor:
-
-
+    with ProcessPoolExecutor(max_workers=workers) as executor:
         futures = [
-
-            executor.submit(
-                parse_worker,
-                job,
-            )
-
+            executor.submit(parse_worker, job)
             for job in jobs
-
         ]
-
-
-
-        for future in as_completed(
-            futures
-        ):
-
+        for future in as_completed(futures):
             try:
-
-                article = future.result()
-
-
-                parsed_articles.append(
-                    article
-                )
-
-
+                parsed_articles.append(future.result())
             except Exception as error:
-
                 failed += 1
-
-                print(
-                    "FAILED:",
-                    error,
-                )
-
-
+                print("FAILED:", error)
 
             processed += 1
-
-
-
             if processed % 100 == 0:
-
                 print(
-                    f"Parsed "
-                    f"{processed}/{len(jobs)} "
+                    f"Parsed {processed}/{len(jobs)} "
                     f"| Failed {failed}"
                 )
 
-
-
-    print(
-        "\nParsing complete"
-    )
-
-
-    print(
-        f"Articles loaded: {len(parsed_articles)}"
-    )
-
-
+    print("\nParsing complete")
+    print(f"Article copies loaded: {len(parsed_articles)}")
 
     if DEDUPLICATE_ARTICLES:
+        before = len(parsed_articles)
+        parsed_articles = deduplicate_articles(parsed_articles)
+        print(f"Deduplicated: {before} -> {len(parsed_articles)}")
 
-        before = len(
-            parsed_articles
-        )
+    parsed_articles.sort(key=lambda article: article["file"].name)
 
-
-        parsed_articles = deduplicate_articles(
-            parsed_articles
-        )
-
-
-        after = len(
-            parsed_articles
-        )
-
-
-        print(
-            f"Deduplicated: {before} -> {after}"
-        )
-
-
-
-    print(
-        "\nWriting Excel..."
+    print("\nWriting Excel files...")
+    workbooks = build_category_workbooks(
+        categories,
+        parsed_articles,
+        OUTPUT_COLUMNS,
+    )
+    output_paths = export_category_workbooks(
+        workbooks,
+        OUTPUT_COLUMNS,
     )
 
-
-
-    for article in parsed_articles:
-
-
-        for category in categories:
-
-
-            if article["matches"][category]["matches"]:
-
-
-                add_article_row(
-                    article_sheets[category],
-                    category,
-                    article,
-                )
-
-
-
-        update_word_counts(
-            word_counters,
-            article,
-        )
-
-
-
-    write_word_frequency(
-        word_sheets,
-        word_counters,
-    )
-
-
-
-    export_excel(
-        workbook,
-        OUTPUT_FILE,
-    )
-
-
-
-    print(
-        "\nFinished"
-    )
-
-
-    print(
-        OUTPUT_FILE
-    )
-
-
-    print(
-        f"Failed: {failed}"
-    )
-
+    print("\nFinished")
+    for output_path in output_paths:
+        print(output_path)
+    print(f"Failed: {failed}")
 
 
 if __name__ == "__main__":
-
     main()

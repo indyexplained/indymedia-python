@@ -1,169 +1,92 @@
 import re
-from pathlib import Path
-from datetime import datetime
-from collections import Counter
-from path_config import DATA_DIR
 import sys
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from filters import WORD_WHITELIST
+from path_config import DATA_DIR
 
 
-sys.stdout.reconfigure(encoding="utf-8") # type: ignore
+sys.stdout.reconfigure(encoding="utf-8")  # type: ignore
 
 USE_WHITELIST = True
 
-
 DATE_PATTERN = re.compile(
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
-    r"\.\s\d{2},\s\d{4}"
+    r"\.\s\d{1,2},\s\d{4}"
 )
-
-
 EMAIL_PATTERN = re.compile(
     r"\b[A-Za-z0-9._%+-]+@"
     r"[A-Za-z0-9.-]+\."
     r"[A-Za-z]{2,}\b"
 )
-
-
 PATTERNS = {
-
     "X": re.compile(
         r"\b[a-záéíóúñ]+x(?:s)?\b",
         re.IGNORECASE,
     ),
-
     "AT": re.compile(
         r"(?<![A-Za-z0-9._%+-])"
         r"[a-záéíóúñ]+@(?:s)?"
         r"(?![A-Za-z0-9._%+-])",
         re.IGNORECASE,
     ),
-
 }
+EXCLUDED_BODY_CLASSES = {"media", "link"}
 
 
-
-def extract_title(
-    soup: BeautifulSoup
-):
+def extract_title(soup: BeautifulSoup):
+    heading = soup.find("p", class_="heading")
+    if heading:
+        title = heading.find("strong", class_="heading")
+        if title:
+            return title.get_text(" ", strip=True)
 
     if soup.title:
-        return soup.title.text.strip()
-
+        return soup.title.get_text(" ", strip=True)
     return ""
 
 
-
-def extract_content(
-    soup: BeautifulSoup
-):
-
-    content = soup.find(
-        "div",
-        class_="content"
-    )
-
-    if not content:
-        return ""
-
-
-    return content.get_text(
-    "\n",
-    strip=True
-    )      
-
-
-
 def remove_emails(text):
-
-    return EMAIL_PATTERN.sub(
-        "",
-        text
-    )
-
+    return EMAIL_PATTERN.sub("", text)
 
 
 def extract_date(text):
-
-    match = DATE_PATTERN.search(
-        text
-    )
-
+    match = DATE_PATTERN.search(text)
     if match:
         return match.group(0)
-
     return None
 
 
-
 def format_date(date):
-
     if not date:
         return None
-
-    return datetime.strptime(
-        date,
-        "%b. %d, %Y"
-    )
+    return datetime.strptime(date, "%b. %d, %Y")
 
 
-
-def extract_matches(
-    category,
-    text,
-    pattern
-):
-
-    matches = pattern.findall(
-        text
-    )
-
-
-    matches = [
-        x.lower()
-        for x in matches
-    ]
-
+def extract_matches(category, text, pattern):
+    matches = [match.lower() for match in pattern.findall(text)]
 
     if USE_WHITELIST:
-
         whitelist = {
-            x.lower()
-            for x in WORD_WHITELIST.get(
-                category,
-                []
-            )
+            word.lower()
+            for word in WORD_WHITELIST.get(category, [])
         }
-
-
         matches = [
-            x
-            for x in matches
-            if x in whitelist
+            match
+            for match in matches
+            if match in whitelist
         ]
-
-
     return matches
 
 
-
 def analyze_text(text):
-
     results = {}
-
-
     for category, pattern in PATTERNS.items():
-
-        matches = extract_matches(
-            category,
-            text,
-            pattern,
-        )
-
-
+        matches = extract_matches(category, text, pattern)
         results[category] = {
             "matches": matches,
             "count": Counter(matches),
@@ -171,54 +94,119 @@ def analyze_text(text):
     return results
 
 
+def extract_heading_title(heading):
+    title = heading.find("strong", class_="heading")
+    if title:
+        return title.get_text(" ", strip=True)
+    return ""
 
-def parse_article(
-    file_path: Path
-):
 
-    html = file_path.read_text(
-        encoding="utf-8"
+def extract_user(heading):
+    for value in heading.stripped_strings:
+        value = value.strip()
+        match = re.match(r"(?i)^por\s+(.+?)\s+-\s*$", value)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
+def extract_heading_date(heading):
+    date_element = heading.find("em")
+    date_text = (
+        date_element.get_text(" ", strip=True)
+        if date_element
+        else heading.get_text(" ", strip=True)
     )
+    return extract_date(date_text)
 
 
-    soup = BeautifulSoup(
-        html,
-        "lxml"
+def extract_part_content(body_nodes):
+    text_parts = []
+    for node in body_nodes:
+        classes = set(node.get("class", []))
+        if classes.intersection(EXCLUDED_BODY_CLASSES):
+            continue
+
+        text = node.get_text("\n", strip=True)
+        if text:
+            text_parts.append(text)
+    return remove_emails("\n".join(text_parts))
+
+
+def split_content_parts(soup: BeautifulSoup):
+    content = soup.find("div", class_="content")
+    if not content:
+        return [] 
+
+    raw_parts = []
+    current_part = None
+
+    for node in content.children:
+        if not isinstance(node, Tag):
+            continue
+
+        classes = set(node.get_attribute_list("class"))
+        if node.name == "p" and "heading" in classes:
+            if current_part is not None:
+                raw_parts.append(current_part)
+            current_part = {"heading": node, "body_nodes": []}
+            continue
+
+        if current_part is None:
+            continue
+
+        if node.name == "p" and "addcomment" in classes:
+            raw_parts.append(current_part)
+            current_part = None
+            continue
+
+        current_part["body_nodes"].append(node)
+
+    if current_part is not None:
+        raw_parts.append(current_part)
+
+    parts = []
+    for index, raw_part in enumerate(raw_parts):
+        heading = raw_part["heading"]
+        raw_date = extract_heading_date(heading)
+        content_text = extract_part_content(raw_part["body_nodes"])
+        parts.append(
+            {
+                "title": extract_heading_title(heading),
+                "content": content_text,
+                "content_type": (
+                    "main article" if index == 0 else "comment"
+                ),
+                "user": extract_user(heading),
+                "raw_date": raw_date,
+                "date": format_date(raw_date),
+                "matches": analyze_text(content_text),
+            }
+        )
+    return parts
+
+
+def parse_article(file_path: Path):
+    html = file_path.read_text(encoding="utf-8")
+    soup = BeautifulSoup(html, "lxml")
+    parts = split_content_parts(soup)
+    title = (
+        parts[0]["title"]
+        if parts and parts[0]["title"]
+        else extract_title(soup)
     )
-
-
-    content = remove_emails(
-        extract_content(soup)
-    )
-
-
-    raw_date = extract_date(
-        content
-    )
-
-
     return {
-
         "file": file_path,
-
-        "title": extract_title(
-            soup
-        ),
-
-        "content": content,
-
-        "raw_date": raw_date,
-
-        "date": format_date(
-            raw_date
-        ),
-
-        "matches": analyze_text(
-            content
-        ),
-
+        "title": title,
+        "parts": parts,
     }
 
+
 if __name__ == "__main__":
-    ARTICLE_TEST = DATA_DIR / "html/Trabajadora_es/2002_04_20066.html"
+    ARTICLE_TEST = (
+        DATA_DIR
+        / "html"
+        / "Trabajadora_es"
+        / "2002_04_20066.html"
+    )
     parse_article(ARTICLE_TEST)

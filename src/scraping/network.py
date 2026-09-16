@@ -7,6 +7,7 @@ CONNECTION_LIMIT = 20
 CONNECTION_LIMIT_PER_HOST = 20
 DNS_CACHE_TTL = 300
 
+
 TIMEOUT_TOTAL = 60
 TIMEOUT_CONNECT = 30
 TIMEOUT_READ = 30
@@ -23,6 +24,8 @@ RETRYABLE_STATUS_CODES = {
     504,
 }
 
+
+# Act like a browser 
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -38,6 +41,7 @@ HEADERS = {
 
 
 def make_session() -> aiohttp.ClientSession:
+    '''Make an HTTP session'''
     connector = aiohttp.TCPConnector(
         limit=CONNECTION_LIMIT,
         limit_per_host=CONNECTION_LIMIT_PER_HOST,
@@ -63,6 +67,7 @@ async def fetch_html_from_url(
     session: aiohttp.ClientSession,
     url: str,
 ) -> str:
+    '''Fetch an HTML page'''
     last_error: Exception | None = None
     delay = RETRY_DELAY
 
@@ -87,11 +92,11 @@ async def fetch_html_from_url(
 
                 raw = await resp.read()
 
+                # TODO: Investigate encoding issue.
                 html = raw.decode("latin-1")
 
                 try:
                     html = html.encode("latin-1").decode("utf-8")
-                    print("Ã" in html)
                 except UnicodeError:
                     pass
 
@@ -106,7 +111,9 @@ async def fetch_html_from_url(
 
     raise RuntimeError(f"Failed to fetch {url}") from last_error
 
+
 async def debug_request():
+    '''Debug requesting a page with a target url'''
     async with make_session() as session:
         html = await fetch_html_from_url(session, TARGET_URL)
         print(html[:500])

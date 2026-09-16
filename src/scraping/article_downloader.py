@@ -381,7 +381,7 @@ async def debug_download():
 
     print(f"Saved to {output.resolve()}")
 
-DEBUG = True
+DEBUG = False
 if __name__ == "__main__":
     if DEBUG:
         target_url = "https://argentina.indymedia.org/news/2005/03/275355.php"

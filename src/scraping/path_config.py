@@ -1,8 +1,7 @@
+import sys
 from pathlib import Path
 
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-DATA_DIR = PROJECT_ROOT / "data"
-URL_CSV_DIR = DATA_DIR / "url_csvs"
-HTML_DIR = DATA_DIR / "html"
+from src.paths import DATA_DIR, HTML_DIR, PROJECT_ROOT, URL_CSV_DIR

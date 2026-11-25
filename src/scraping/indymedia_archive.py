@@ -1,19 +1,24 @@
-
 import re
+from typing import TypedDict
 
-ARTICLE_URL_PATTERN = re.compile(
+
+class CategoryConfig(TypedDict):
+    name: str
+    pages: int
+
+ARTICLE_URL_PATTERN: re.Pattern[str] = re.compile(
     r"https?://argentina\.indymedia\.org/news/\d{4}/\d{2}/\d+\.php",
     re.IGNORECASE
 )
 
-MIRROR_ARTICLE_URL_PATTERN = re.compile(
+MIRROR_ARTICLE_URL_PATTERN: re.Pattern[str] = re.compile(
     r"https?://argentina\.linefeed\.org/news/\d{4}/\d{2}/\d+\.php",
     re.IGNORECASE
 )
 
-MAIN_DOMAIN = "argentina.indymedia.org"
+MAIN_DOMAIN: str = "argentina.indymedia.org"
 
-CATEGORY_CONFIG = {
+CATEGORY_CONFIG: dict[int, CategoryConfig] = {
     17: {
         'name': 'Nacionales',
         'pages': 19,
@@ -100,7 +105,7 @@ CATEGORY_CONFIG = {
     },
 }
 
-ARCHIVE_URL_TEMPLATE = (
+ARCHIVE_URL_TEMPLATE: str = (
     "https://archivo.argentina.indymedia.org/archives/archive_display_by_date.php"
     "?category_id={category_id}&page={page}"
 )

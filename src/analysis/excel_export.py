@@ -1,11 +1,27 @@
+import sys
 from pathlib import Path
 
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import TypedDict
+
 import openpyxl
-from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from src.analysis.models import Article, ArticlePart, LanguageCategory
 
-DEFAULT_OUTPUT_COLUMNS = (
+type CellValue = str | int | datetime | None
+
+
+class SheetConfig(TypedDict):
+    name: str
+    word_label: str
+
+
+DEFAULT_OUTPUT_COLUMNS: tuple[str, ...] = (
     "filename",
     "article_name",
     "date",
@@ -15,7 +31,7 @@ DEFAULT_OUTPUT_COLUMNS = (
     "user",
 )
 
-COLUMN_LABELS = {
+COLUMN_LABELS: dict[str, str] = {
     "filename": "Filename",
     "article_name": "Name of Article",
     "date": "Date",
@@ -26,13 +42,13 @@ COLUMN_LABELS = {
 
 
 
-SHEET_CONFIG = {
+SHEET_CONFIG: dict[LanguageCategory, SheetConfig] = {
     "X": {"name": "X uses", "word_label": "X word"},
     "AT": {"name": "@ uses", "word_label": "@ word"},
 }
 
 
-def validate_output_columns(output_columns):
+def validate_output_columns(output_columns: Sequence[str]) -> None:
     unknown_columns = set(output_columns) - set(DEFAULT_OUTPUT_COLUMNS)
     if unknown_columns:
         unknown = ", ".join(sorted(unknown_columns))
@@ -41,7 +57,7 @@ def validate_output_columns(output_columns):
         raise ValueError("At least one output column must be enabled")
 
 
-def headers_for_sheet(output_columns, word_label):
+def headers_for_sheet(output_columns: Sequence[str], word_label: str) -> list[str]:
     return [
         word_label if column == "word" else COLUMN_LABELS[column]
         for column in output_columns
@@ -49,11 +65,13 @@ def headers_for_sheet(output_columns, word_label):
 
 
 def create_category_workbook(
-    output_columns=DEFAULT_OUTPUT_COLUMNS,
-):
+    output_columns: Sequence[str] = DEFAULT_OUTPUT_COLUMNS,
+) -> openpyxl.Workbook:
     validate_output_columns(output_columns)
     workbook = openpyxl.Workbook()
-    workbook.remove(workbook.active)  # type: ignore[arg-type]
+    active = workbook.active
+    assert active is not None
+    workbook.remove(active)
 
     for config in SHEET_CONFIG.values():
         sheet = workbook.create_sheet(config["name"])
@@ -70,7 +88,7 @@ def create_category_workbook(
     return workbook
 
 
-def usage_row_values(article, part, word, count):
+def usage_row_values(article: Article, part: ArticlePart, word: str, count: int) -> dict[str, CellValue]:
     return {
         "filename": article["file"].name,
         "article_name": article["title"],
@@ -83,10 +101,10 @@ def usage_row_values(article, part, word, count):
 
 
 def add_article_usage_rows(
-    workbook,
-    article,
-    output_columns=DEFAULT_OUTPUT_COLUMNS,
-):
+    workbook: openpyxl.Workbook,
+    article: Article,
+    output_columns: Sequence[str] = DEFAULT_OUTPUT_COLUMNS,
+) -> None:
     validate_output_columns(output_columns)
 
     for pattern_category, config in SHEET_CONFIG.items():
@@ -106,9 +124,9 @@ def add_article_usage_rows(
 
 
 def format_category_workbook(
-    workbook,
-    output_columns=DEFAULT_OUTPUT_COLUMNS,
-):
+    workbook: openpyxl.Workbook,
+    output_columns: Sequence[str] = DEFAULT_OUTPUT_COLUMNS,
+) -> None:
     widths = {
         "filename": 24,
         "article_name": 55,
@@ -133,10 +151,10 @@ def format_category_workbook(
 
 
 def export_category_workbook(
-    workbook,
+    workbook: openpyxl.Workbook,
     path: Path,
-    output_columns=DEFAULT_OUTPUT_COLUMNS,
-):
+    output_columns: Sequence[str] = DEFAULT_OUTPUT_COLUMNS,
+) -> None:
     format_category_workbook(workbook, output_columns)
     path.parent.mkdir(parents=True, exist_ok=True)
     workbook.save(path)

@@ -1,18 +1,23 @@
-import zipfile
+import sys
 from pathlib import Path
 
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from indymedia_archive import CATEGORY_CONFIG
-from path_config import HTML_DIR, DATA_DIR
+import zipfile
+
+
+from src.scraping.indymedia_archive import CATEGORY_CONFIG
+from src.paths import HTML_DIR, DATA_DIR, sanitize_category
 
 
 
 # Config
 
-START_DATE = "2002-01"
-END_DATE = "2018-12"
+START_DATE: str = "2002-01"
+END_DATE: str = "2018-12"
 
-ZIP_DIR = DATA_DIR / "zips"
+ZIP_DIR: Path = DATA_DIR / "zips"
 
 ZIP_DIR.mkdir(
     parents=True,
@@ -22,16 +27,10 @@ ZIP_DIR.mkdir(
 
 # Helpers
 
-def sanitize_name(name: str) -> str:
-
-    return (
-        name
-        .replace("/", "_")
-        .replace(" ", "_")
-    )
+sanitize_name = sanitize_category
 
 
-def parse_filename(filename: str):
+def parse_filename(filename: Path) -> str | None:
 
     """
     Expected:
@@ -43,7 +42,7 @@ def parse_filename(filename: str):
 
     try:
 
-        parts = filename.stem.split("_") # type: ignore
+        parts = filename.stem.split("_")
 
         year = parts[0]
         month = parts[1]
@@ -72,7 +71,7 @@ def in_date_range(date: str) -> bool:
 
 def zip_category(
     category_name: str,
-):
+) -> None:
 
     safe_name = sanitize_name(
         category_name
@@ -123,7 +122,7 @@ def zip_category(
 
 
             article_date = parse_filename(
-                file # type: ignore
+                file
             )
 
 
@@ -163,7 +162,7 @@ def zip_category(
 # Main
 
 
-def main():
+def main() -> None:
 
 
     for config in CATEGORY_CONFIG.values():

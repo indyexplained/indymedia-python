@@ -1,29 +1,40 @@
+import sys
+from pathlib import Path
+
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import os
+from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from article_parser import parse_article
-from excel_export import (
+from openpyxl import Workbook
+
+from src.analysis.models import CategorizedArticle
+
+from src.analysis.article_parser import parse_article
+from src.analysis.excel_export import (
     DEFAULT_OUTPUT_COLUMNS,
     add_article_usage_rows,
     create_category_workbook,
     export_category_workbook,
 )
-from path_config import EXCEL_DIR, HTML_DIR
+from src.paths import EXCEL_DIR, HTML_DIR
 
  
 # None analyzes every directory under data/html. To select categories, use a
 # collection such as {"Alto_Valle", "Genero"}.
-CATEGORIES_TO_ANALYZE = None
+CATEGORIES_TO_ANALYZE: Collection[str] | None = None
 
 # Remove or reorder entries to control the columns written to both sheets.
 # Available values: filename, article_name, date, word, count, content_type,
 # and user.
-OUTPUT_COLUMNS = DEFAULT_OUTPUT_COLUMNS
+OUTPUT_COLUMNS: Sequence[str] = DEFAULT_OUTPUT_COLUMNS
 
-DEDUPLICATE_ARTICLES = True
+DEDUPLICATE_ARTICLES: bool = True
 
 
-def available_categories():
+def available_categories() -> list[str]:
     if not HTML_DIR.exists():
         return []
     return sorted(
@@ -33,7 +44,7 @@ def available_categories():
     )
 
 
-def selected_categories():
+def selected_categories() -> list[str]:
     available = available_categories()
     if CATEGORIES_TO_ANALYZE is None:
         return available
@@ -47,15 +58,14 @@ def selected_categories():
     return sorted(requested)
 
 
-def parse_worker(job):
+def parse_worker(job: tuple[str, Path]) -> CategorizedArticle:
     category_name, file_path = job
     article = parse_article(file_path)
-    article["archive_categories"] = {category_name}
-    return article
+    return {**article, "archive_categories": {category_name}}
 
 
-def collect_jobs(categories):
-    jobs = []
+def collect_jobs(categories: Iterable[str]) -> list[tuple[str, Path]]:
+    jobs: list[tuple[str, Path]] = []
     for category_name in categories:
         category_dir = HTML_DIR / category_name
         print(f"Queueing {category_name}...")
@@ -64,8 +74,8 @@ def collect_jobs(categories):
     return jobs
 
 
-def deduplicate_articles(articles):
-    merged = {}
+def deduplicate_articles(articles: Iterable[CategorizedArticle]) -> list[CategorizedArticle]:
+    merged: dict[str, CategorizedArticle] = {}
     for article in articles:
         key = article["file"].name
         if key not in merged:
@@ -78,10 +88,10 @@ def deduplicate_articles(articles):
 
 
 def build_category_workbooks(
-    categories,
-    articles,
-    output_columns=OUTPUT_COLUMNS,
-):
+    categories: Iterable[str],
+    articles: Iterable[CategorizedArticle],
+    output_columns: Sequence[str] = OUTPUT_COLUMNS,
+) -> dict[str, Workbook]:
     workbooks = {
         category: create_category_workbook(output_columns)
         for category in categories
@@ -99,10 +109,10 @@ def build_category_workbooks(
 
 
 def export_category_workbooks(
-    workbooks,
-    output_columns=OUTPUT_COLUMNS,
-):
-    output_paths = []
+    workbooks: dict[str, Workbook],
+    output_columns: Sequence[str] = OUTPUT_COLUMNS,
+) -> list[Path]:
+    output_paths: list[Path] = []
     for category, workbook in workbooks.items():
         output_path = EXCEL_DIR / f"{category}.xlsx"
         export_category_workbook(
@@ -114,7 +124,7 @@ def export_category_workbooks(
     return output_paths
 
 
-def main():
+def main() -> None:
     categories = selected_categories()
     if not categories:
         print("No categories selected")
@@ -131,7 +141,7 @@ def main():
         f"using {workers} workers\n"
     )
 
-    parsed_articles = []
+    parsed_articles: list[CategorizedArticle] = []
     processed = 0
     failed = 0
 

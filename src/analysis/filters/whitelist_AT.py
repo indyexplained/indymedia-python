@@ -1,4 +1,4 @@
-WORD_WHITELIST_AT = {
+WORD_WHITELIST_AT: set[str] = {
 "l@s",
 "tod@s",
 "compañer@s",

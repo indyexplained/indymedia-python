@@ -1,356 +1,137 @@
-import asyncio
-import aiohttp
-import re
-import csv
+"""Collect article URLs from the dated archive pages, one CSV per category."""
 
+import sys
 from pathlib import Path
-from urllib.parse import urlparse, urlunparse
+
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
+import asyncio
+import csv
+import re
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+from aiohttp import ClientSession
 from bs4 import BeautifulSoup
-from path_config import URL_CSV_DIR
 
+from src.files import atomic_output
+from src.paths import URL_CSV_DIR, sanitize_category
+from src.scraping.indymedia_archive import ARCHIVE_URL_TEMPLATE, ARTICLE_URL_PATTERN, CATEGORY_CONFIG
+from src.scraping.network import fetch_html_from_url, make_session
 
-from network import make_session, fetch_html_from_url
-from indymedia_archive import (
-    ARTICLE_URL_PATTERN,
-    MIRROR_ARTICLE_URL_PATTERN,
-    CATEGORY_CONFIG,
-    ARCHIVE_URL_TEMPLATE,
-)
 
+PAGE_WORKERS: int = 20
 
-PAGE_WORKERS = 20
 
-
-
-# Paths
-
-
-
-URL_CSV_DIR.mkdir(
-    parents=True,
-    exist_ok=True
-)
-
-
-csv_lock = asyncio.Lock()
-
-
-
-# Parsing
-
-
-def extract_urls(html: str) -> list[str]:
-
-    soup = BeautifulSoup(
-        html,
-        "lxml"
-    )
-
-    return [
-        a["href"].strip() # type: ignore
-        for a in soup.find_all("a", href=True)
-        if isinstance(a["href"], str)
-    ]
-
-
-
-def clean_urls(urls: list[str]) -> list[str]:
-
-    cleaned = []
-
-    for url in urls:
-
-        url = re.sub(
-            r'["\'\u0093\u0094]',
-            "",
-            url.strip()
-        )
-
-        if url:
-            cleaned.append(url)
-
-    return cleaned
-
-
-
-def normalize_urls(
-    urls: list[str],
-):
-
-    normalized = []
-
-    for url in urls:
-
-        parsed = urlparse(url)
-
-        netloc = parsed.netloc.lower()
-
-
-        if netloc.startswith("www."):
-            netloc = netloc[4:]
-
-
-        if netloc == "argentina.linefeed.org":
-            netloc = "argentina.indymedia.org"
-
-
-        if netloc.endswith(":80"):
-            netloc = netloc[:-3]
-
-        elif netloc.endswith(":443"):
-            netloc = netloc[:-4]
-
-
-        normalized.append(
-            urlunparse(
-                (
-                    "https",
-                    netloc,
-                    parsed.path.rstrip("/"),
-                    "",
-                    "",
-                    "",
-                )
-            )
-        )
-
-
-    return normalized
-
-
-
-def filter_urls(urls):
-
-    return [
-        url
-        for url in urls
-        if (
-            ARTICLE_URL_PATTERN.fullmatch(url)
-            or
-            MIRROR_ARTICLE_URL_PATTERN.fullmatch(url)
-        )
-    ]
-
-
-
-def deduplicate_urls(urls):
-
-    return list(set(urls))
-
-
-
-# CSV
-
-
-def create_csv(path: Path):
-
-    if path.exists():
-        return
-
-
-    with open(
-        path,
-        "w",
-        newline="",
-        encoding="utf-8"
-    ) as f:
-
-        writer = csv.writer(f)
-
-        writer.writerow(
-            [
-                "url",
-                "page"
-            ]
-        )
-
-
-
-async def write_urls_to_csv(
-    urls,
-    page,
-    category,
-):
-
-    safe = (
-        category
-        .replace("/", "_")
-        .replace(" ", "_")
-    )
-
-
-    path = URL_CSV_DIR / (
-        f"urls_{safe}.csv"
-    )
-
-
-    create_csv(path)
-
-
-    async with csv_lock:
-
-        with open(
-            path,
-            "a",
-            newline="",
-            encoding="utf-8"
-        ) as f:
-
-            writer = csv.writer(f)
-
-            for url in urls:
-
-                writer.writerow(
-                    [
-                        url,
-                        page
-                    ]
-                )
-
-
-
-# Scraping
-
-
-async def scrape_page(
-    session: aiohttp.ClientSession,
-    category_id: int,
-    category_name: str,
-    page: int,
-):
-
-    url = ARCHIVE_URL_TEMPLATE.format(
-        category_id=category_id,
-        page=page,
-    )
-
-
-    html = await fetch_html_from_url(
-        session,
-        url
-    )
-
-
-    urls = extract_urls(html)
-
-    urls = clean_urls(urls)
-
-    urls = normalize_urls(urls)
-
-    urls = filter_urls(urls)
-
-    urls = deduplicate_urls(urls)
-
-
-    if urls:
-
-        await write_urls_to_csv(
-            urls,
-            page,
-            category_name,
-        )
-
-
-
-# Workers
-
-
-async def page_worker(
-    worker_id: int,
-    queue: asyncio.Queue,
-    session: aiohttp.ClientSession,
-):
-
-    while True:
-
-        category_id, category_name, page = await queue.get()
-
-
+def extract_article_urls(html: str, archive_url: str) -> list[str]:
+    """Normalize links from one archive page and keep only article URLs."""
+    soup = BeautifulSoup(html, "lxml")
+    urls: set[str] = set()
+    for anchor in soup.find_all("a", href=True):
+        href = anchor.get("href")
+        if not isinstance(href, str):
+            continue
+        href = re.sub(r'["\'\u0093\u0094]', "", href.strip())
         try:
-
-            await scrape_page(
-                session,
-                category_id,
-                category_name,
-                page,
-            )
-
-
-            print(
-                f"Worker {worker_id}: "
-                f"{category_name} page {page}"
-            )
-
-
-        except Exception as e:
-
-            print(
-                f"Worker {worker_id} failed "
-                f"{category_name} page {page}: {e}"
-            )
+            parsed = urlsplit(urljoin(archive_url, href))
+            host = parsed.hostname.lower() if parsed.hostname else ""
+        except ValueError:
+            continue
+        if host.startswith("www."):
+            host = host[4:]
+        if host == "argentina.linefeed.org":
+            host = "argentina.indymedia.org"
+        if host == "archivo.argentina.indymedia.org" and parsed.path.startswith("/news/"):
+            host = "argentina.indymedia.org"
+        if host != "argentina.indymedia.org":
+            continue
+        url = urlunsplit(("https", host, parsed.path.rstrip("/"), "", ""))
+        if ARTICLE_URL_PATTERN.fullmatch(url):
+            urls.add(url)
+    return sorted(urls)
 
 
-        finally:
-
-            queue.task_done()
-
-
-
-
-# Main
-
-async def main():
-
-    session = make_session()
+async def scrape_page(session: ClientSession, semaphore: asyncio.Semaphore, category_id: int, page: int) -> tuple[int, list[str]]:
+    archive_url = ARCHIVE_URL_TEMPLATE.format(category_id=category_id, page=page)
+    async with semaphore:
+        html = await fetch_html_from_url(session, archive_url)
+    return page, extract_article_urls(html, archive_url)
 
 
-    queue = asyncio.Queue()
+def save_category_csv(category_name: str, page_results: list[tuple[int, list[str]]]) -> int:
+    """Replace a category CSV only after all of its pages were fetched."""
+    safe_name = sanitize_category(category_name)
+    destination = URL_CSV_DIR / f"urls_{safe_name}.csv"
+    URL_CSV_DIR.mkdir(parents=True, exist_ok=True)
+    with atomic_output(destination) as temporary:
+        with temporary.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.writer(file)
+            writer.writerow(["url", "page"])
+            seen: set[str] = set()
+            for page, urls in sorted(page_results):
+                for url in urls:
+                    if url not in seen:
+                        writer.writerow([url, page])
+                        seen.add(url)
+    return len(seen)
 
 
-    # Create page jobs
-
-    for category_id, config in CATEGORY_CONFIG.items():
-
-        for page in range(
-            1,
-            config["pages"] + 1
-        ):
-
-            await queue.put(
-                (
-                    category_id,
-                    config["name"],
-                    page,
+async def main() -> None:
+    semaphore = asyncio.Semaphore(PAGE_WORKERS)
+    failed_categories: list[str] = []
+    async with make_session(
+        connection_limit=PAGE_WORKERS,
+        connection_limit_per_host=PAGE_WORKERS,
+    ) as session:
+        for category_id, config in CATEGORY_CONFIG.items():
+            name = config["name"]
+            pages = config["pages"]
+            print(f"Scraping {name}: {pages} archive pages", flush=True)
+            pending = {
+                asyncio.create_task(scrape_page(session, semaphore, category_id, page))
+                for page in range(1, pages + 1)
+            }
+            results: list[tuple[int, list[str]]] = []
+            failures: list[Exception] = []
+            completed = 0
+            links_found = 0
+            last_report = 0
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, timeout=20, return_when=asyncio.FIRST_COMPLETED
                 )
-            )
+                for task in done:
+                    completed += 1
+                    try:
+                        page_result = task.result()
+                        results.append(page_result)
+                        links_found += len(page_result[1])
+                    except Exception as error:
+                        failures.append(error)
+                if completed - last_report >= 10 or not done or not pending:
+                    print(
+                        f"{name}: {completed}/{pages} pages checked, "
+                        f"{links_found} links found, {len(failures)} failed",
+                        flush=True,
+                    )
+                    last_report = completed
+            if failures:
+                print(f"FAILED {name}: {len(failures)} pages; existing CSV kept")
+                for error in failures[:5]:
+                    print(f"  {error}")
+                failed_categories.append(name)
+                continue
+            if not any(urls for _page, urls in results):
+                print(f"FAILED {name}: no article URLs found; existing CSV kept")
+                failed_categories.append(name)
+                continue
+            count = save_category_csv(name, results)
+            print(f"Saved {count} unique article URLs for {name}")
 
-
-    workers = [
-
-        asyncio.create_task(
-            page_worker(
-                i,
-                queue,
-                session
-            )
-        )
-
-        for i in range(PAGE_WORKERS)
-
-    ]
-
-
-    await queue.join()
-
-
-    for worker in workers:
-        worker.cancel()
-
-
-    await session.close()
-
+    if failed_categories:
+        raise RuntimeError("Incomplete categories: " + ", ".join(failed_categories))
 
 
 if __name__ == "__main__":
-
     asyncio.run(main())

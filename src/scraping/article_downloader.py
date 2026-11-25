@@ -1,393 +1,162 @@
+"""Download article HTML from the category URL CSVs."""
+
+import sys
+from pathlib import Path
+
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+
 import asyncio
 import csv
-from pathlib import Path
+from typing import TypedDict
 from urllib.parse import urlparse
 
-import aiohttp
+from aiohttp import ClientSession
 
-from network import make_session, fetch_html_from_url
-from indymedia_archive import CATEGORY_CONFIG
-from path_config import (HTML_DIR, URL_CSV_DIR)
-
-
-
-# Config
+from src.files import atomic_output
+from src.paths import HTML_DIR, URL_CSV_DIR, sanitize_category
+from src.scraping.charset import update_charset_meta
+from src.scraping.indymedia_archive import ARTICLE_URL_PATTERN, CATEGORY_CONFIG, MIRROR_ARTICLE_URL_PATTERN
+from src.scraping.network import fetch_html_from_url, make_session
 
 
-FILE_NAMING_TEMPLATE = "{year}_{month}_{article_id}.html"
-
-START_DATE = "2002-01"
-END_DATE = "2018-12"
-
-CONCURRENT_DOWNLOADS = 30
+type DownloadQueue = asyncio.Queue[tuple[str, Path] | None]
 
 
+class DownloadStats(TypedDict):
+    downloaded: int
+    skipped: int
+    processed: int
+    queued: int
+    failed_urls: list[str]
 
-# URL parsing
+
+START_DATE: str = "2002-01"
+END_DATE: str = "2018-12"
+CONCURRENT_DOWNLOADS: int = 30
 
 
-def parse_article_url(url: str):
-
-    parts = (
-        urlparse(url)
-        .path
-        .strip("/")
-        .split("/")
-    )
-
-    if len(parts) < 4:
+def article_path(category_name: str, url: str) -> Path | None:
+    if not (ARTICLE_URL_PATTERN.fullmatch(url) or MIRROR_ARTICLE_URL_PATTERN.fullmatch(url)):
         return None
-
-    try:
-
-        year = parts[1]
-        month = parts[2]
-        article_id = parts[3].removesuffix(".php")
-
-        return year, month, article_id
-
-    except Exception:
-
+    parts = urlparse(url).path.strip("/").split("/")
+    year, month, article_file = parts[1:4]
+    if not START_DATE <= f"{year}-{month}" <= END_DATE:
         return None
+    article_id = article_file[:-4]  # Strip .php (already checked by the URL pattern).
+    safe_category = sanitize_category(category_name)
+    return HTML_DIR / safe_category / f"{year}_{month}_{article_id}.html"
 
 
-
-# Logging
-
-
-def log_failed_url(url: str):
-
-    with open(
-        "failed_urls.txt",
-        "a",
-        encoding="utf-8",
-    ) as file:
-
-        file.write(
-            url + "\n"
-        )
+def save_html(path: Path, html: str) -> None:
+    """Keep interrupted downloads from leaving a seemingly complete HTML file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_output(path) as temporary:
+        temporary.write_text(update_charset_meta(html), encoding="utf-8")
 
 
-
-# Download worker
-
-
-async def download_worker(
-    worker_id: int,
-    queue: asyncio.Queue,
-    session: aiohttp.ClientSession,
-    stats: dict,
-):
-
+async def download_worker(queue: DownloadQueue, session: ClientSession, stats: DownloadStats) -> None:
     while True:
-
         item = await queue.get()
-
-        if item is None:
-
-            queue.task_done()
-            break
-
-
-        url, output_path = item
-
-
         try:
-
-            if output_path.exists():
-
+            if item is None:
+                return
+            url, output_path = item
+            if output_path.is_file() and output_path.stat().st_size:
                 stats["skipped"] += 1
                 continue
-
-
-            print(
-                f"Worker {worker_id}: {url}"
-            )
-
-
-            try:
-
-                html = await asyncio.wait_for(
-                    fetch_html_from_url(
-                        session,
-                        url,
-                    ),
-                    timeout=30,
-                )
-
-
-            except asyncio.TimeoutError:
-
-                print(
-                    f"TIMEOUT: {url}"
-                )
-
-                stats["failed"] += 1
-                log_failed_url(url)
-
-                continue
-
-
-
-            if not html:
-
-                print(
-                    f"EMPTY: {url}"
-                )
-
-                stats["failed"] += 1
-                log_failed_url(url)
-
-                continue
-
-
-
-            output_path.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-
-
-            output_path.write_text(
-                html,
-                encoding="utf-8",
-            )
-
-
-            stats["done"] += 1
-
-
-
+            html = await fetch_html_from_url(session, url)
+            if not html.strip():
+                raise ValueError("Empty article HTML")
+            save_html(output_path, html)
+            stats["downloaded"] += 1
         except Exception as error:
-
-            print(
-                f"FAILED {url}: {error}"
-            )
-
-            stats["failed"] += 1
-            log_failed_url(url)
-
-
-
+            assert item is not None
+            stats["failed_urls"].append(item[0])
+            print(f"FAILED {item[0]}: {error}", flush=True)
         finally:
-
-            stats["processed"] += 1
-
+            if item is not None:
+                stats["processed"] += 1
+                if stats["processed"] == 1 or stats["processed"] % 50 == 0:
+                    print_progress(stats, queue)
             queue.task_done()
 
 
-            if stats["processed"] % 100 == 0:
-
-                print(
-                    "[progress]",
-                    stats,
-                )
-
-
-
-
-# CSV producer
+def print_progress(stats: DownloadStats, queue: DownloadQueue) -> None:
+    print(
+        f"Articles: {stats['processed']}/{stats['queued']} queued so far; "
+        f"downloaded {stats['downloaded']}, already present {stats['skipped']}, "
+        f"failed {len(stats['failed_urls'])}, waiting {queue.qsize()}",
+        flush=True,
+    )
 
 
-async def queue_category_urls(
-    category_name: str,
-    queue: asyncio.Queue,
-):
-    category_name = category_name.replace("/", "_").replace(" ", "_")
-    csv_path = URL_CSV_DIR / f"urls_{category_name}.csv"
+async def report_progress(queue: DownloadQueue, stats: DownloadStats) -> None:
+    while True:
+        await asyncio.sleep(20)
+        print_progress(stats, queue)
 
 
-    if not csv_path.exists():
+async def queue_category(category_name: str, queue: DownloadQueue, stats: DownloadStats) -> bool:
+    safe_category = sanitize_category(category_name)
+    csv_path = URL_CSV_DIR / f"urls_{safe_category}.csv"
+    if not csv_path.is_file():
+        print(f"Missing URL list: {csv_path}", flush=True)
+        return False
 
-        print(
-            f"Missing CSV: {csv_path}"
-        )
-
-        return
-
-
-
-    output_dir = HTML_DIR / category_name
-
-    with csv_path.open(
-        "r",
-        newline="",
-        encoding="utf-8",
-    ) as file:
-
-
-        reader = csv.reader(file)
-
-        next(
-            reader,
-            None,
-        )
-
-
+    print(f"Reading URL list for {category_name}", flush=True)
+    seen_paths: set[Path] = set()
+    with csv_path.open(newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        if not reader.fieldnames or "url" not in reader.fieldnames:
+            raise ValueError(f"URL column missing in {csv_path}")
         for row in reader:
-
-
-            if not row:
+            url = (row.get("url") or "").strip()
+            path = article_path(category_name, url)
+            if path is None or path in seen_paths:
                 continue
+            seen_paths.add(path)
+            stats["queued"] += 1
+            await queue.put((url, path))
+    print(f"Queued {len(seen_paths)} articles for {category_name}", flush=True)
+    return True
 
 
-            url = row[0]
-
-
-            parsed = parse_article_url(url)
-
-            if not parsed:
-                continue
-
-
-            year, month, article_id = parsed
-
-
-            date = f"{year}-{month}"
-
-
-            if not (
-                START_DATE
-                <= date
-                <= END_DATE
-            ):
-
-                continue
-
-
-
-            filename = FILE_NAMING_TEMPLATE.format(
-                year=year,
-                month=month,
-                article_id=article_id,
-            )
-
-
-            output_path = (
-                output_dir /
-                filename
-            )
-
-
-            await queue.put(
-                (
-                    url,
-                    output_path,
-                )
-            )
-
-
-
-
-# Main
-
-
-async def main():
-
-    queue = asyncio.Queue(
-        maxsize=1000
-    )
-
-
-    stats = {
-        "done": 0,
-        "failed": 0,
-        "skipped": 0,
-        "processed": 0,
-    }
-
-
-    timeout = aiohttp.ClientTimeout(
-        total=60,
-        connect=10,
-        sock_read=30,
-    )
-
-
-    connector = aiohttp.TCPConnector(
-        limit=CONCURRENT_DOWNLOADS,
-        limit_per_host=CONCURRENT_DOWNLOADS,
-    )
-
-
-    async with aiohttp.ClientSession(
-        timeout=timeout,
-        connector=connector,
+async def main() -> None:
+    queue: DownloadQueue = asyncio.Queue(maxsize=1000)
+    stats: DownloadStats = {"downloaded": 0, "skipped": 0, "processed": 0, "queued": 0, "failed_urls": []}
+    missing_categories: list[str] = []
+    async with make_session(
+        connection_limit=CONCURRENT_DOWNLOADS,
+        connection_limit_per_host=CONCURRENT_DOWNLOADS,
     ) as session:
-
-
         workers = [
-
-            asyncio.create_task(
-                download_worker(
-                    i,
-                    queue,
-                    session,
-                    stats,
-                )
-            )
-
-            for i in range(CONCURRENT_DOWNLOADS)
-
+            asyncio.create_task(download_worker(queue, session, stats))
+            for _ in range(CONCURRENT_DOWNLOADS)
         ]
-
-
-        producers = [
-
-            queue_category_urls(
-                config["name"],
-                queue,
-            )
-
-            for config in CATEGORY_CONFIG.values()
-
-        ]
-
-
-        await asyncio.gather(
-            *producers
-        )
-
-
+        progress_task = asyncio.create_task(report_progress(queue, stats))
+        for config in CATEGORY_CONFIG.values():
+            if not await queue_category(config["name"], queue, stats):
+                missing_categories.append(config["name"])
         await queue.join()
-
-
-
+        progress_task.cancel()
+        await asyncio.gather(progress_task, return_exceptions=True)
         for _ in workers:
-
             await queue.put(None)
+        await asyncio.gather(*workers)
 
-
-
-        await asyncio.gather(
-            *workers
+    if stats["failed_urls"]:
+        with Path("failed_urls.txt").open("a", encoding="utf-8") as file:
+            for url in stats["failed_urls"]:
+                file.write(url + "\n")
+    print_progress(stats, queue)
+    if missing_categories or stats["failed_urls"]:
+        raise RuntimeError(
+            f"Article download incomplete: {len(missing_categories)} missing category CSVs, "
+            f"{len(stats['failed_urls'])} failed URLs"
         )
 
 
-    print("\nFINAL STATS")
-
-    print(stats)
-
-
-
-async def debug_download():
-    url = "https://argentina.indymedia.org/news/2005/03/275355.php"
-
-    async with make_session() as session:
-        html = await fetch_html_from_url(session, url)
-
-    output = Path("debug.html")
-    output.write_text(html, encoding="utf-8")
-
-    print(f"Saved to {output.resolve()}")
-
-DEBUG = False
 if __name__ == "__main__":
-    if DEBUG:
-        target_url = "https://argentina.indymedia.org/news/2005/03/275355.php"
-
-        asyncio.run(debug_download())
-        
-    else:
-        asyncio.run(main())
-    
+    asyncio.run(main())

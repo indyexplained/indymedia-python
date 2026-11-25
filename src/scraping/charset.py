@@ -1,14 +1,19 @@
-import asyncio
-import re
+import sys
 from pathlib import Path
 
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from path_config import HTML_DIR
+import asyncio
+import re
 
-CONCURRENT_FILES = 30
+
+from src.paths import HTML_DIR
+
+CONCURRENT_FILES: int = 30
 
 
-def decode_html(raw: bytes):
+def decode_html(raw: bytes) -> tuple[str, str]:
     """
     Try likely encodings used by the archive.
     Returns (text, detected_encoding).
@@ -35,7 +40,7 @@ def decode_html(raw: bytes):
     )
 
 
-def update_charset_meta(html: str):
+def update_charset_meta(html: str) -> str:
     """
     Change charset declarations to UTF-8.
     """
@@ -59,7 +64,7 @@ def update_charset_meta(html: str):
     return html
 
 
-def convert_file(file_path: Path):
+def convert_file(file_path: Path) -> str:
 
     raw = file_path.read_bytes()
 
@@ -78,7 +83,7 @@ def convert_file(file_path: Path):
 async def convert_worker(
     file_path: Path,
     semaphore: asyncio.Semaphore,
-):
+) -> bool:
 
     async with semaphore:
 
@@ -105,7 +110,7 @@ async def convert_worker(
             return False
 
 
-async def main():
+async def main() -> None:
 
     html_files = list(
         HTML_DIR.rglob("*.html")

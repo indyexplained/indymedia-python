@@ -1,4 +1,4 @@
-WORD_WHITELIST_X = {
+WORD_WHITELIST_X: set[str] = {
 "lxs",
 "todxs",
 "trabajadorxs",

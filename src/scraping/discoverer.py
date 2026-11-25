@@ -1,20 +1,26 @@
-import asyncio
-import aiohttp
+import sys
+from pathlib import Path
 
-from network import make_session, fetch_html_from_url
-from indymedia_archive import (
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import asyncio
+
+from bs4 import BeautifulSoup
+from src.scraping.network import make_session, fetch_html_from_url, ClientSession
+from src.scraping.indymedia_archive import (
     CATEGORY_CONFIG,
+    CategoryConfig,
     ARCHIVE_URL_TEMPLATE,
 )
 
 
-START_PAGE = 1
-WORKER_COUNT = 5
+START_PAGE : int = 1
+WORKER_COUNT : int = 5
 
 
 def is_archive_page_empty(html: str) -> bool:
 
-    from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(
         html,
@@ -50,10 +56,10 @@ def is_archive_page_empty(html: str) -> bool:
 
 
 async def discover_category(
-    session: aiohttp.ClientSession,
+    session: ClientSession,
     category_id: int,
     category_name: str,
-):
+) -> int:
 
     page = START_PAGE
 
@@ -95,10 +101,10 @@ async def discover_category(
 
 async def category_worker(
     worker_id: int,
-    queue: asyncio.Queue,
-    session: aiohttp.ClientSession,
-    results: dict,
-):
+    queue: asyncio.Queue[tuple[int, str]],
+    session: ClientSession,
+    results: dict[int, CategoryConfig],
+) -> None:
 
     while True:
 
@@ -144,13 +150,13 @@ async def category_worker(
 
 
 
-async def main():
+async def main() -> None:
 
     session = make_session()
 
-    queue = asyncio.Queue()
+    queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
 
-    results = {}
+    results: dict[int, CategoryConfig] = {}
 
 
     # Create discovery jobs

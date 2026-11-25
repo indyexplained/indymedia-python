@@ -1,4 +1,4 @@
-WORD_WHITELIST_E = {
+WORD_WHITELIST_E: set[str] = {
     "todes",
     "trabajadores",
     "compañeres",

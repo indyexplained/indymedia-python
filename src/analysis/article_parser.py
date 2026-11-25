@@ -1,29 +1,35 @@
-import re
 import sys
-from collections import Counter
-from datetime import datetime
 from pathlib import Path
+
+if __name__ in ("__main__", "__mp_main__") and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import re
+from collections import Counter
+from collections.abc import Iterable
+from datetime import datetime
 
 from bs4 import BeautifulSoup, Tag
 
-from filters import WORD_WHITELIST
-from path_config import DATA_DIR
+from src.analysis.filters import WORD_WHITELIST
+from src.analysis.models import Article, ArticlePart, LanguageCategory, RawPart, WordMatches
+from src.paths import DATA_DIR
 
 
-sys.stdout.reconfigure(encoding="utf-8")  # type: ignore
+sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
 
-USE_WHITELIST = True
+USE_WHITELIST: bool = True
 
-DATE_PATTERN = re.compile(
+DATE_PATTERN: re.Pattern[str] = re.compile(
     r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
     r"\.\s\d{1,2},\s\d{4}"
 )
-EMAIL_PATTERN = re.compile(
+EMAIL_PATTERN: re.Pattern[str] = re.compile(
     r"\b[A-Za-z0-9._%+-]+@"
     r"[A-Za-z0-9.-]+\."
     r"[A-Za-z]{2,}\b"
 )
-PATTERNS = {
+PATTERNS: dict[LanguageCategory, re.Pattern[str]] = {
     "X": re.compile(
         r"\b[a-záéíóúñ]+x(?:s)?\b",
         re.IGNORECASE,
@@ -35,10 +41,10 @@ PATTERNS = {
         re.IGNORECASE,
     ),
 }
-EXCLUDED_BODY_CLASSES = {"media", "link"}
+EXCLUDED_BODY_CLASSES: set[str] = {"media", "link"}
 
 
-def extract_title(soup: BeautifulSoup):
+def extract_title(soup: BeautifulSoup) -> str:
     heading = soup.find("p", class_="heading")
     if heading:
         title = heading.find("strong", class_="heading")
@@ -50,30 +56,30 @@ def extract_title(soup: BeautifulSoup):
     return ""
 
 
-def remove_emails(text):
+def remove_emails(text: str) -> str:
     return EMAIL_PATTERN.sub("", text)
 
 
-def extract_date(text):
+def extract_date(text: str) -> str | None:
     match = DATE_PATTERN.search(text)
     if match:
         return match.group(0)
     return None
 
 
-def format_date(date):
+def format_date(date: str | None) -> datetime | None:
     if not date:
         return None
     return datetime.strptime(date, "%b. %d, %Y")
 
 
-def extract_matches(category, text, pattern):
+def extract_matches(category: LanguageCategory, text: str, pattern: re.Pattern[str]) -> list[str]:
     matches = [match.lower() for match in pattern.findall(text)]
 
     if USE_WHITELIST:
         whitelist = {
             word.lower()
-            for word in WORD_WHITELIST.get(category, [])
+            for word in WORD_WHITELIST.get(category, set())
         }
         matches = [
             match
@@ -83,8 +89,8 @@ def extract_matches(category, text, pattern):
     return matches
 
 
-def analyze_text(text):
-    results = {}
+def analyze_text(text: str) -> dict[LanguageCategory, WordMatches]:
+    results: dict[LanguageCategory, WordMatches] = {}
     for category, pattern in PATTERNS.items():
         matches = extract_matches(category, text, pattern)
         results[category] = {
@@ -94,14 +100,14 @@ def analyze_text(text):
     return results
 
 
-def extract_heading_title(heading):
+def extract_heading_title(heading: Tag) -> str:
     title = heading.find("strong", class_="heading")
     if title:
         return title.get_text(" ", strip=True)
     return ""
 
 
-def extract_user(heading):
+def extract_user(heading: Tag) -> str:
     for value in heading.stripped_strings:
         value = value.strip()
         match = re.match(r"(?i)^por\s+(.+?)\s+-\s*$", value)
@@ -110,7 +116,7 @@ def extract_user(heading):
     return ""
 
 
-def extract_heading_date(heading):
+def extract_heading_date(heading: Tag) -> str | None:
     date_element = heading.find("em")
     date_text = (
         date_element.get_text(" ", strip=True)
@@ -120,10 +126,10 @@ def extract_heading_date(heading):
     return extract_date(date_text)
 
 
-def extract_part_content(body_nodes):
-    text_parts = []
+def extract_part_content(body_nodes: Iterable[Tag]) -> str:
+    text_parts: list[str] = []
     for node in body_nodes:
-        classes = set(node.get("class", []))
+        classes = set(node.get_attribute_list("class"))
         if classes.intersection(EXCLUDED_BODY_CLASSES):
             continue
 
@@ -133,13 +139,13 @@ def extract_part_content(body_nodes):
     return remove_emails("\n".join(text_parts))
 
 
-def split_content_parts(soup: BeautifulSoup):
+def split_content_parts(soup: BeautifulSoup) -> list[ArticlePart]:
     content = soup.find("div", class_="content")
     if not content:
         return [] 
 
-    raw_parts = []
-    current_part = None
+    raw_parts: list[RawPart] = []
+    current_part: RawPart | None = None
 
     for node in content.children:
         if not isinstance(node, Tag):
@@ -165,7 +171,7 @@ def split_content_parts(soup: BeautifulSoup):
     if current_part is not None:
         raw_parts.append(current_part)
 
-    parts = []
+    parts: list[ArticlePart] = []
     for index, raw_part in enumerate(raw_parts):
         heading = raw_part["heading"]
         raw_date = extract_heading_date(heading)
@@ -186,7 +192,7 @@ def split_content_parts(soup: BeautifulSoup):
     return parts
 
 
-def parse_article(file_path: Path):
+def parse_article(file_path: Path) -> Article:
     html = file_path.read_text(encoding="utf-8")
     soup = BeautifulSoup(html, "lxml")
     parts = split_content_parts(soup)
@@ -203,7 +209,7 @@ def parse_article(file_path: Path):
 
 
 if __name__ == "__main__":
-    ARTICLE_TEST = (
+    ARTICLE_TEST: Path = (
         DATA_DIR
         / "html"
         / "Trabajadora_es"

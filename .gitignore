@@ -25,3 +25,4 @@ failed_image_urls.txt
 *.html
 *.log
 tests.py
+/src/experiments/

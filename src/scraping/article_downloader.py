@@ -79,15 +79,15 @@ async def download_worker(queue: DownloadQueue, session: ClientSession, stats: D
             if item is not None:
                 stats["processed"] += 1
                 if stats["processed"] == 1 or stats["processed"] % 50 == 0:
-                    print_progress(stats, queue)
+                    print_progress(stats, queue.qsize())
             queue.task_done()
 
 
-def print_progress(stats: DownloadStats, queue: DownloadQueue) -> None:
+def print_progress(stats: DownloadStats, waiting: int) -> None:
     print(
         f"Articles: {stats['processed']}/{stats['queued']} queued so far; "
         f"downloaded {stats['downloaded']}, already present {stats['skipped']}, "
-        f"failed {len(stats['failed_urls'])}, waiting {queue.qsize()}",
+        f"failed {len(stats['failed_urls'])}, waiting {waiting}",
         flush=True,
     )
 
@@ -95,7 +95,7 @@ def print_progress(stats: DownloadStats, queue: DownloadQueue) -> None:
 async def report_progress(queue: DownloadQueue, stats: DownloadStats) -> None:
     while True:
         await asyncio.sleep(20)
-        print_progress(stats, queue)
+        print_progress(stats, queue.qsize())
 
 
 async def queue_category(category_name: str, queue: DownloadQueue, stats: DownloadStats) -> bool:
@@ -123,39 +123,52 @@ async def queue_category(category_name: str, queue: DownloadQueue, stats: Downlo
     return True
 
 
-async def main() -> None:
+async def download_categories(session: ClientSession) -> tuple[DownloadStats, list[str]]:
     queue: DownloadQueue = asyncio.Queue(maxsize=1000)
     stats: DownloadStats = {"downloaded": 0, "skipped": 0, "processed": 0, "queued": 0, "failed_urls": []}
     missing_categories: list[str] = []
-    async with make_session(
-        connection_limit=CONCURRENT_DOWNLOADS,
-        connection_limit_per_host=CONCURRENT_DOWNLOADS,
-    ) as session:
-        workers = [
-            asyncio.create_task(download_worker(queue, session, stats))
-            for _ in range(CONCURRENT_DOWNLOADS)
-        ]
-        progress_task = asyncio.create_task(report_progress(queue, stats))
+    workers = [
+        asyncio.create_task(download_worker(queue, session, stats))
+        for _ in range(CONCURRENT_DOWNLOADS)
+    ]
+    progress_task = asyncio.create_task(report_progress(queue, stats))
+    try:
         for config in CATEGORY_CONFIG.values():
             if not await queue_category(config["name"], queue, stats):
                 missing_categories.append(config["name"])
         await queue.join()
-        progress_task.cancel()
-        await asyncio.gather(progress_task, return_exceptions=True)
         for _ in workers:
             await queue.put(None)
         await asyncio.gather(*workers)
+    finally:
+        progress_task.cancel()
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(progress_task, *workers, return_exceptions=True)
 
+    return stats, missing_categories
+
+
+def finish_download(stats: DownloadStats, missing_categories: list[str]) -> None:
     if stats["failed_urls"]:
         with Path("failed_urls.txt").open("a", encoding="utf-8") as file:
             for url in stats["failed_urls"]:
                 file.write(url + "\n")
-    print_progress(stats, queue)
+    print_progress(stats, waiting=0)
     if missing_categories or stats["failed_urls"]:
         raise RuntimeError(
             f"Article download incomplete: {len(missing_categories)} missing category CSVs, "
             f"{len(stats['failed_urls'])} failed URLs"
         )
+
+
+async def main() -> None:
+    async with make_session(
+        connection_limit=CONCURRENT_DOWNLOADS,
+        connection_limit_per_host=CONCURRENT_DOWNLOADS,
+    ) as session:
+        stats, missing_categories = await download_categories(session)
+    finish_download(stats, missing_categories)
 
 
 if __name__ == "__main__":

@@ -17,7 +17,12 @@ from bs4 import BeautifulSoup
 
 from src.files import atomic_output
 from src.paths import URL_CSV_DIR, sanitize_category
-from src.scraping.indymedia_archive import ARCHIVE_URL_TEMPLATE, ARTICLE_URL_PATTERN, CATEGORY_CONFIG
+from src.scraping.indymedia_archive import (
+    ARCHIVE_URL_TEMPLATE,
+    ARTICLE_URL_PATTERN,
+    CATEGORY_CONFIG,
+    CategoryConfig,
+)
 from src.scraping.network import fetch_html_from_url, make_session
 
 
@@ -77,6 +82,64 @@ def save_category_csv(category_name: str, page_results: list[tuple[int, list[str
     return len(seen)
 
 
+async def scrape_category(
+    session: ClientSession,
+    semaphore: asyncio.Semaphore,
+    category_id: int,
+    config: CategoryConfig,
+) -> bool:
+    name = config["name"]
+    pages = config["pages"]
+    print(f"Scraping {name}: {pages} archive pages", flush=True)
+    tasks = {
+        asyncio.create_task(scrape_page(session, semaphore, category_id, page))
+        for page in range(1, pages + 1)
+    }
+    pending = tasks
+    results: list[tuple[int, list[str]]] = []
+    failures: list[Exception] = []
+    completed = 0
+    links_found = 0
+    last_report = 0
+    try:
+        while pending:
+            done, pending = await asyncio.wait(
+                pending, timeout=20, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in done:
+                completed += 1
+                try:
+                    page_result = task.result()
+                    results.append(page_result)
+                    links_found += len(page_result[1])
+                except Exception as error:
+                    failures.append(error)
+            if completed - last_report >= 10 or not done or not pending:
+                print(
+                    f"{name}: {completed}/{pages} pages checked, "
+                    f"{links_found} links found, {len(failures)} failed",
+                    flush=True,
+                )
+                last_report = completed
+    finally:
+        if pending:
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    if failures:
+        print(f"FAILED {name}: {len(failures)} pages; existing CSV kept")
+        for error in failures[:5]:
+            print(f"  {error}")
+        return False
+    if not any(urls for _page, urls in results):
+        print(f"FAILED {name}: no article URLs found; existing CSV kept")
+        return False
+    count = save_category_csv(name, results)
+    print(f"Saved {count} unique article URLs for {name}")
+    return True
+
+
 async def main() -> None:
     semaphore = asyncio.Semaphore(PAGE_WORKERS)
     failed_categories: list[str] = []
@@ -85,49 +148,8 @@ async def main() -> None:
         connection_limit_per_host=PAGE_WORKERS,
     ) as session:
         for category_id, config in CATEGORY_CONFIG.items():
-            name = config["name"]
-            pages = config["pages"]
-            print(f"Scraping {name}: {pages} archive pages", flush=True)
-            pending = {
-                asyncio.create_task(scrape_page(session, semaphore, category_id, page))
-                for page in range(1, pages + 1)
-            }
-            results: list[tuple[int, list[str]]] = []
-            failures: list[Exception] = []
-            completed = 0
-            links_found = 0
-            last_report = 0
-            while pending:
-                done, pending = await asyncio.wait(
-                    pending, timeout=20, return_when=asyncio.FIRST_COMPLETED
-                )
-                for task in done:
-                    completed += 1
-                    try:
-                        page_result = task.result()
-                        results.append(page_result)
-                        links_found += len(page_result[1])
-                    except Exception as error:
-                        failures.append(error)
-                if completed - last_report >= 10 or not done or not pending:
-                    print(
-                        f"{name}: {completed}/{pages} pages checked, "
-                        f"{links_found} links found, {len(failures)} failed",
-                        flush=True,
-                    )
-                    last_report = completed
-            if failures:
-                print(f"FAILED {name}: {len(failures)} pages; existing CSV kept")
-                for error in failures[:5]:
-                    print(f"  {error}")
-                failed_categories.append(name)
-                continue
-            if not any(urls for _page, urls in results):
-                print(f"FAILED {name}: no article URLs found; existing CSV kept")
-                failed_categories.append(name)
-                continue
-            count = save_category_csv(name, results)
-            print(f"Saved {count} unique article URLs for {name}")
+            if not await scrape_category(session, semaphore, category_id, config):
+                failed_categories.append(config["name"])
 
     if failed_categories:
         raise RuntimeError("Incomplete categories: " + ", ".join(failed_categories))

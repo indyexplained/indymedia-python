@@ -124,17 +124,7 @@ def export_category_workbooks(
     return output_paths
 
 
-def main() -> None:
-    categories = selected_categories()
-    if not categories:
-        print("No categories selected")
-        return
-
-    jobs = collect_jobs(categories)
-    if not jobs:
-        print("No HTML files found")
-        return
-
+def parse_jobs(jobs: Sequence[tuple[str, Path]]) -> tuple[list[CategorizedArticle], int]:
     workers = os.cpu_count() or 4
     print(
         f"\nProcessing {len(jobs)} files "
@@ -164,6 +154,21 @@ def main() -> None:
                     f"| Failed {failed}"
                 )
 
+    return parsed_articles, failed
+
+
+def main() -> None:
+    categories = selected_categories()
+    if not categories:
+        print("No categories selected")
+        return
+
+    jobs = collect_jobs(categories)
+    if not jobs:
+        print("No HTML files found")
+        return
+
+    parsed_articles, failed = parse_jobs(jobs)
     print("\nParsing complete")
     print(f"Article copies loaded: {len(parsed_articles)}")
 

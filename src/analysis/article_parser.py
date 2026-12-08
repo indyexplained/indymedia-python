@@ -16,7 +16,8 @@ from src.analysis.models import Article, ArticlePart, LanguageCategory, RawPart,
 from src.paths import DATA_DIR
 
 
-sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 USE_WHITELIST: bool = True
 

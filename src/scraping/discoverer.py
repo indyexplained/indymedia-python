@@ -150,10 +150,7 @@ async def category_worker(
 
 
 
-async def main() -> None:
-
-    session = make_session()
-
+async def discover_categories(session: ClientSession) -> dict[int, CategoryConfig]:
     queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
 
     results: dict[int, CategoryConfig] = {}
@@ -189,28 +186,17 @@ async def main() -> None:
     ]
 
 
-    # Wait until all categories are discovered
+    try:
+        await queue.join()
+    finally:
+        for task in worker_tasks:
+            task.cancel()
+        await asyncio.gather(*worker_tasks, return_exceptions=True)
 
-    await queue.join()
-
-
-    # Stop workers
-
-    for task in worker_tasks:
-        task.cancel()
-
-
-    await asyncio.gather(
-        *worker_tasks,
-        return_exceptions=True,
-    )
+    return results
 
 
-    await session.close()
-
-
-    # Print generated config
-
+def print_category_config(results: dict[int, CategoryConfig]) -> None:
     print(
         "\nCATEGORY_CONFIG = {"
     )
@@ -237,6 +223,11 @@ async def main() -> None:
 
     print("}")
 
+
+async def main() -> None:
+    async with make_session() as session:
+        results = await discover_categories(session)
+    print_category_config(results)
 
 
 if __name__ == "__main__":
